@@ -3353,7 +3353,7 @@ def test_data_center_example(subtests, temp_copy_of_example):
         assert compute_load == pytest.approx(total_compute_load, rel=1e-6)
 
     with subtests.test("Simple model: grid electricity covers compute and cooling load"):
-        electricity = h2i.prob.get_val("grid_buy.electricity_out", units="MW").sum()
+        electricity = h2i.prob.get_val("data_center.electricity_consumed", units="MW").sum()
         assert electricity == pytest.approx(total_compute_load / 0.92 * 1.2, rel=1e-6)
 
     with subtests.test("Simple model: water consumed"):
@@ -3368,21 +3368,27 @@ def test_data_center_example(subtests, temp_copy_of_example):
         lcoc = h2i.prob.get_val("finance_subgroup_compute_load.LCOC", units="USD/(MW*h)")[0]
         assert lcoc == pytest.approx(190.78733311869132, rel=1e-6)
 
+    with subtests.test("Simple model: grid supply limits compute load"):
+        h2i.prob.set_val("grid_feedstock_source.electricity_capacity", 50.0, units="MW")
+        h2i.run()
+        compute_load = h2i.prob.get_val("data_center.compute_load_out", units="MW")
+        assert compute_load.max() == pytest.approx(50.0 * 0.92 / 1.2, rel=1e-6)
+
     # PUE/WUE data center model
     h2i = H2IntegrateModel(example_folder / "data_center_pue_wue.yaml")
     h2i.setup()
-    h2i.prob.set_val("data_center.compute_it_workload", compute_load_profile, units="MW")
+    h2i.prob.set_val("data_center.compute_load_demand", compute_load_profile, units="MW")
     h2i.run()
 
-    dc_perf = h2i.prob.model.plant.data_center.DataCenterPUEWUEPerformanceModel
+    pue = h2i.prob.get_val("data_center.power_usage_effectiveness")[0]
 
     with subtests.test("PUE/WUE model: climate zone and PUE lookup"):
-        assert dc_perf.config.climate_zone == "7"
-        assert dc_perf.config.pue == pytest.approx(1.10)
+        assert h2i.prob.get_val("data_center.climate_zone") == "7"
+        assert pue == pytest.approx(1.10)
 
     with subtests.test("PUE/WUE model: grid electricity equals IT load times PUE"):
-        electricity = h2i.prob.get_val("grid_buy.electricity_out", units="MW").sum()
-        assert electricity == pytest.approx(total_compute_load * dc_perf.config.pue, rel=1e-6)
+        electricity = h2i.prob.get_val("data_center.electricity_consumed", units="MW").sum()
+        assert electricity == pytest.approx(total_compute_load * pue, rel=1e-6)
 
     with subtests.test("PUE/WUE model: water consumed"):
         water = h2i.prob.get_val("data_center.water_consumed", units="galUS/h").sum()

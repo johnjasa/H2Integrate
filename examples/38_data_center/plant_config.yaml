@@ -5,8 +5,8 @@ sites:
     latitude: 46.7867
     longitude: -92.1005
 technology_interconnections:
-  # The grid supplies the data center's total electricity demand (compute + cooling)
-  - [data_center, grid_buy, [unmet_electricity_demand_out, electricity_set_point]]
+  # The electricity and water supplied limit the compute load the data center can serve
+  - [grid_feedstock, data_center, electricity, cable]
   - [water_feedstock, data_center, water, pipe]
 plant:
   plant_life: 15
@@ -44,4 +44,4 @@ finance_parameters:
       commodity: compute_load
       commodity_stream: data_center
       finance_groups: [profast_model]
-      technologies: [data_center, grid_buy, water_feedstock]
+      technologies: [data_center, grid_feedstock, water_feedstock]

@@ -2,13 +2,16 @@ name: plant_config
 description: Grid-connected data center (PUE/WUE model) located in Minnesota
 sites:
   site:
-    # The site location is used to determine the IECC climate zone for the PUE/WUE lookup
     latitude: 46.7867
     longitude: -92.1005
 technology_interconnections:
-  # The grid supplies the data center's total facility electricity demand
-  - [data_center, grid_buy, [unmet_electricity_demand, electricity_set_point]]
+  # The electricity and water supplied limit the compute load the data center can serve
+  - [grid_feedstock, data_center, electricity, cable]
   - [water_feedstock, data_center, water, pipe]
+site_to_tech_connections:
+  # The site location is used by the data center to determine the IECC climate zone
+  - [site, data_center, latitude]
+  - [site, data_center, longitude]
 plant:
   plant_life: 15
   simulation:
@@ -45,4 +48,4 @@ finance_parameters:
       commodity: compute_load
       commodity_stream: data_center
       finance_groups: [profast_model]
-      technologies: [data_center, grid_buy, water_feedstock]
+      technologies: [data_center, grid_feedstock, water_feedstock]
