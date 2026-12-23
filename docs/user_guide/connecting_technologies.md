@@ -8,6 +8,8 @@ This guide covers how to connect different technologies within H2Integrate, focu
 The `technology_interconnections` section in your plant configuration file defines how different technologies are connected within your system.
 This is how the H2I framework establishes the necessary OpenMDAO connections between your components based on these specifications.
 
+When technology connections contain feedback cycles, H2Integrate uses a nonlinear plant solver. See [Solver Options](#plant-solver-options) to configure it.
+
 ### Configuration format
 
 Technology interconnections are defined as an array of arrays in your `plant_config.yaml`:
@@ -33,6 +35,13 @@ There are two connection formats:
 - **variable_name**: The type of variable being transported (e.g., "electricity", "hydrogen", "ammonia")
 - **transport_type**: The transport component to use (e.g., "cable", "pipe")
 
+For commodity transport connections, a technology normally sends each commodity to at most one
+non-demand destination and receives it from at most one source. Use a splitter to supply multiple
+destinations or a combiner to receive from multiple sources. Different commodities are counted
+separately. A source feeding storage may have up to two output connections for that commodity.
+Demand-classified reporting components do not count as destinations, but routing a commodity both
+directly to a consumer and through a demand component to another consumer would double-count it.
+
 ```{note}
 "cable" and "pipe" are transport components that are internal to H2I and do not need to be defined in the technology configuration file. The "cable" can only transport electricity, and the "pipe" can transport a handful of commodities that are commonly used in H2I models (such as hydrogen, co2, methanol, ammonia, water, etc). To transport a commodity that is *not* supported with by "cable" or "pipe" transporters, the `GenericTransporterPerformanceModel` can be used instead. Example usage of the generic transporter is available in Example 21.
 ```
@@ -43,7 +52,7 @@ There are two connection formats:
 ["source_tech", "destination_tech", "shared_parameter"]
 ```
 
-- **source_tech**: Name of the technology providing the output
+- **source_tech**: Name of the technology providing the output or shared input
 - **destination_tech**: Name of the technology receiving the input
 - **shared_parameter**: The exact parameter name to connect (e.g., "capacity_factor", "electrolyzer_degradation")
 
@@ -52,7 +61,7 @@ There are two connection formats:
 ["source_tech", "destination_tech", ["source_parameter", "destination_parameter"]]
 ```
 
-- **source_tech**: Name of the technology providing the output
+- **source_tech**: Name of the technology providing the output or shared input
 - **destination_tech**: Name of the technology receiving the input
 - **source_parameter**: The name of the parameter within ``"source_tech"``
 - **destination_parameter**: The name of the parameter within ``"destination_tech"``
@@ -86,9 +95,68 @@ Behavior depends on which side carries a slice:
 When the destination has a slice, it must (1) start at `0` (a non-zero start raises a `ValueError`) and (2) include the destination length, e.g. `[0:8760]`. The length is required because the input shape is not known until `prob.setup()` has run.
 ```
 
+##### Input-to-input connections
+
+The `source_parameter` of a 3-element connection can be an input instead of an output, creating an input-to-input connection.
+H2Integrate automatically sets a shared default only when the source is a `DemandComponentBase` demand input (`{commodity}_demand`), using `demand_profile` and `commodity_rate_units` from the demand technology's config.
+The profile can be a scalar or a time series with one value per simulation timestep.
+For example, a threshold statistics model (`ThresholdStatisticsPerformanceModel`) can receive its threshold from an electricity demand component:
+
+```yaml
+technology_interconnections: [
+  ["electrical_load_demand", "threshold_stats", ["electricity_demand", "electricity_threshold"]],
+  ["electrical_load_demand", "other_stats", ["electricity_demand", "electricity_threshold"]],
+]
+```
+
+Unlike commodity transport connections, these input-to-input connections can share one demand
+input with multiple destinations without a splitter. No additional `connect` or
+`set_input_defaults` call is needed for this connection.
+When the demand input is not connected to the output of an upstream component, it can still be updated after setup using `h2i.prob.set_val("electrical_load_demand.electricity_demand", values, units="MW")`; the connected `threshold_stats.electricity_threshold` receives the updated value.
+Setting `threshold_stats.electricity_threshold` with `set_val` also updates the shared source, including the demand and other connected inputs; it does not create an independent threshold.
+If the output of an upstream technology is connected to the demand input, that output supplies the shared value instead of the configured default.
+Connected inputs may use compatible but different units; OpenMDAO converts between them.
+
+For a `FlexibleDemandComponent`, connect `{commodity}_flexible_demand_profile` as an output to the
+threshold input when statistics should use the adjusted demand rather than the original
+`{commodity}_demand` input:
+
+```yaml
+technology_interconnections: [
+  ["electrical_load_demand", "threshold_stats", ["electricity_flexible_demand_profile", "electricity_threshold"]],
+]
+```
+
+##### Shared input defaults
+
+For demand inputs, H2Integrate registers the configured default on the source input at the top-level
+model as metadata for the shared Auto-IVC output. When no explicit output drives the demand,
+OpenMDAO connects that Auto-IVC output to the demand and every connected destination.
+`set_input_defaults` declares the default value and units; it does not directly assign values to each
+component input. Those inputs receive the shared source value when the model runs, so listing inputs
+before running may still show component defaults.
+H2Integrate does not call `set_input_defaults` on each destination input; their configured defaults
+do not need to match the demand input's default.
+Each source default is registered once, even when it feeds multiple destinations, avoiding
+duplicate-default warnings. Unlike `set_input_defaults`, `set_val` changes the source value rather
+than declaring default metadata.
+See OpenMDAO's [comparison of `set_input_defaults` and `set_val`](https://openmdao.org/newdocs/versions/latest/features/core_features/running_your_models/set_input_defaults.html#how-the-set-input-defaults-function-differs-from-the-set-val-function).
+
+```{note}
+OpenMDAO needs one unambiguous default for an input shared by two connected inputs.
+H2Integrate automatically sets this default only when the source is a demand component's demand input.
+For other input-to-input connections, OpenMDAO must be able to resolve compatible default metadata; if `setup()` raises an error that the value, units, or shapes are ambiguous, set them explicitly with `h2i.model.set_input_defaults(...)` before calling `setup()`.
+For an array input, provide a value with the input's full shape, along with its units.
+Threshold inputs can also be connected to an output or set directly when they are not connected.
+```
+
+Input-to-input connections can therefore have different component default values and units when
+the top-level shared default resolves the metadata; equal component defaults alone are not always
+sufficient, for example when their units differ.
+
 ### Internal connection logic
 
-H2Integrate processes these connections in the `connect_technologies()` method of `h2integrate_model.py`. Here's what happens internally:
+H2Integrate processes these connections in `h2integrate_model.py`: `connect_technologies()` handles `technology_interconnections`, `connect_sites_to_techs()` handles `site_to_tech_connections`, `connect_techs_to_finance()` wires technology costs into the finance groups, and `connect_dispatch_rules()` handles `tech_to_dispatch_connections`. For `technology_interconnections`, here's what happens internally:
 
 1. **Transport component creation**: For 4-element connections, H2Integrate creates a transport component instance and adds it to the OpenMDAO model with a unique name like `{source}_to_{dest}_{transport_type}`.
 
@@ -223,144 +291,22 @@ For the splitter outputs, variables are indexed as `wellhead_gas_mixture:<var_na
 
 See [Example 32](https://github.com/NatLabRockies/H2Integrate/tree/main/examples/32_multivariable_streams) for a complete working example that demonstrates two gas producers with different properties feeding into a gas stream combiner, which then feeds a consumer.
 
-## Generic combiner
+The example-only {py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasProducerPerformance`
+generates randomized stream properties using
+{py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasProducerPerformanceConfig`.
+{py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasConsumerPerformance`
+receives the stream and reports hydrogen flow, total gas consumed, and mean temperature and
+pressure; it has no model-specific configuration. The corresponding fixed-cost components are
+{py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasProducerCost`
+with {py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasProducerCostConfig`
+and {py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasConsumerCost`
+with {py:class}`~h2integrate.converters.natural_gas.dummy_gas_components.SimpleGasConsumerCostConfig`.
+These components illustrate connections and do not model physical equipment.
 
-The generic combiner is a simple but essential component that takes a single commodity from multiple sources and combines the sources into a single output without losses. The following example uses power (kW) as the commodity, but streams of any single commodity can be combined. The number of input streams defaults to two and can be increased with `in_streams`.
+(transport-connections)=
+## Combiners, splitters, and transporters
 
-### Configuration
-
-Add the combiner to your `tech_config.yaml`:
-
-```yaml
-technologies:
-  combiner:
-    performance_model:
-      model: "GenericCombinerPerformanceModel"
-    model_inputs:
-      performance_parameters:
-        commodity: "electricity"
-        commodity_rate_units: "kW"
-        in_streams: 2
-```
-
-      Set `in_streams` to the number of incoming sources when it is greater than two; it must match the number of connections to the combiner.
-
-### Inputs and outputs
-
-For each input stream *i* (numbered 1, 2, …, `in_streams`):
-
-- **Inputs** (per stream):
-  - `<commodity>_in<i>`: Time-series commodity profile from source *i* (commodity units)
-  - `rated_<commodity>_production<i>`: Rated (nameplate) production of source *i* (commodity units, scalar)
-  - `<commodity>_capacity_factor<i>`: Annual capacity factor of source *i* (unitless, shape = plant life)
-
-- **Outputs**:
-  - `<commodity>_out`: Combined commodity time-series profile — element-wise sum of all inputs
-  - `rated_<commodity>_production`: Total rated production — sum of all input rated productions
-  - `capacity_factor`: Combined capacity factor (unitless, shape = plant life)
-
-### Commodity output
-
-The combined output profile is the element-wise sum of all input profiles:
-
-`<commodity>_out = <commodity>_in1 + <commodity>_in2 + …`
-
-### Capacity factor calculation
-
-The combined capacity factor is a **weighted average** of the input capacity factors, weighted by each stream's rated production:
-
-`CF_out = (CF1 × S1 + CF2 × S2 + …) / (S1 + S2 + …)`
-
-where `CF_i` is the capacity factor and `S_i` is the rated commodity production of input stream *i*. This weighting ensures that larger sources contribute proportionally more to the combined capacity factor. If the total rated production is zero, the output capacity factor is set to zero.
-
-### Usage example
-
-```yaml
-technology_interconnections: [
-  ["wind_farm", "combiner", "electricity", "cable"],
-  ["solar_farm", "combiner", "electricity", "cable"],
-  ["combiner", "electrolyzer", "electricity", "cable"],
-]
-```
-
-This configuration combines wind and solar power before sending it to an electrolyzer.
-
-## Generic splitter
-
-The generic splitter takes one commodity stream from a single source and splits it between two outputs. It offers two operating modes; the examples below use electricity.
-
-### Configuration
-
-Add the splitter to your `tech_config.yaml`:
-
-```yaml
-technologies:
-  electricity_splitter:
-    performance_model:
-      model: "GenericSplitterPerformanceModel"
-    model_inputs:
-      performance_parameters:
-        commodity: "electricity"
-        commodity_rate_units: "kW"
-        split_mode: "fraction"  # or "prescribed_commodity"
-        fraction_to_priority_tech: 0.7
-```
-
-### Split modes
-
-#### Fraction mode (`split_mode: "fraction"`)
-
-In fraction mode, you specify what fraction of the input commodity goes to the first technology:
-
-```yaml
-config:
-  split_mode: "fraction"
-  fraction_to_priority_tech: 0.3  # 30% to first tech, 70% to second
-```
-
-- **Input parameter**: `fraction_to_priority_tech` (0.0 to 1.0)
-- **Behavior**:
-  - `electricity_out1 = electricity_in × fraction`
-  - `electricity_out2 = electricity_in × (1 - fraction)`
-
-#### Prescribed commodity mode (`split_mode: "prescribed_commodity"`)
-
-In prescribed commodity mode, you specify an amount of the commodity to send to the first technology:
-
-```yaml
-performance_parameters:
-  split_mode: "prescribed_commodity"
-  prescribed_commodity_to_priority_tech: 200.0  # 200 kW to first tech
-```
-
-- **Input parameter**: `prescribed_commodity_to_priority_tech` (in `commodity_rate_units`)
-- **Behavior**:
-  - `electricity_out1 = min(prescribed_amount, available_power)`
-  - `electricity_out2 = electricity_in - electricity_out1`
-- **Smart limiting**: If you request more power than available, the first output gets all available power and the second output gets zero
-
-### Inputs and outputs
-
-- **Input**:
-  - `electricity_in`: Total power input (kW)
-  - Mode-specific input: `fraction_to_priority_tech` or `prescribed_commodity_to_priority_tech`
-- **Outputs**:
-  - `electricity_out1`: Commodity sent to the priority technology (kW)
-  - `electricity_out2`: Remaining commodity sent to the other technology (kW)
-  - `electricity_consumed`: Total commodity consumed from the input (kW)
-
-### Usage example
-
-```yaml
-technology_interconnections: [
-  ["offshore_wind", "electricity_splitter", "electricity", "cable"],
-  ["electricity_splitter", "doc", "electricity", "cable"],      # first output
-  ["electricity_splitter", "electrolyzer", "electricity", "cable"],    # second output
-]
-```
-
-This sends part of the offshore wind power to a direct ocean capture system and the remainder to an electrolyzer.
-
-```{note}
-Each splitter has one input stream and exactly two output streams. Add a combiner upstream when the splitter must receive multiple sources.
-```
+The `cable`, `pipe`, and generic transporter models are documented in
+[Transport Components](../technology_models/transport.md), and the combiner and splitter models are
+documented in [Combiners and Splitters](../technology_models/combiners_and_splitters.md). This page
+focuses on how to express their connections in `technology_interconnections`.

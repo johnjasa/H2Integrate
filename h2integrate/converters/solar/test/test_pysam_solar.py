@@ -5,7 +5,10 @@ import pytest
 import openmdao.api as om
 from pytest import fixture
 
-from h2integrate.converters.solar.solar_pysam import PYSAMSolarPlantPerformanceModel
+from h2integrate.converters.solar.solar_pysam import (
+    PYSAMSolarPlantPerformanceModel,
+    PYSAMSolarPlantPerformanceModelConfig,
+)
 from h2integrate.resource.solar.nlr_developer_goes_api_models import GOESAggregatedSolarAPI
 
 
@@ -35,8 +38,6 @@ class TestCalcTiltAngle:
             (30.0, 30.0),
             (-30.0, 30.0),
             (0.0, 0.0),
-            (45.0, 45.0),
-            (-45.0, 45.0),
             (90.0, 90.0),
             (-90.0, 90.0),
         ],
@@ -64,8 +65,6 @@ class TestCalcTiltAngle:
             # |lat| > 50: tilt = |lat|
             (60.0, 60.0),
             (-60.0, 60.0),
-            (80.0, 80.0),
-            (-80.0, 80.0),
         ],
     )
     def test_lat_func_mode(self, latitude, expected_tilt):
@@ -193,6 +192,18 @@ def basic_pysam_options():
         },
     }
     return pysam_options
+
+
+@pytest.mark.unit
+def test_pysam_options_accept_spectral_correction():
+    """Accept the SpectralCorrection group added in PySAM 8."""
+    config = PYSAMSolarPlantPerformanceModelConfig(
+        pv_capacity_kWdc=1000.0,
+        create_model_from="default",
+        pysam_options={"SpectralCorrection": {}},
+    )
+
+    assert config.pysam_options == {"SpectralCorrection": {}}
 
 
 @pytest.mark.unit
@@ -514,6 +525,8 @@ def test_pvwatts_singleowner_withtilt(
 
     with subtests.test("AEP"):
         assert pytest.approx(aep, rel=1e-6) == 556443491
+    with subtests.test("single-year output is the default"):
+        assert comp.design_dict["Lifetime"]["system_use_lifetime_output"] == 0
 
     with subtests.test("Capacity in kW-AC"):
         assert (

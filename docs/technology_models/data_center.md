@@ -1,18 +1,17 @@
 # Data Center Models
 
-H2Integrate includes two data center model pairs, implemented in
-{mod}`h2integrate.converters.data_center`. Both produce a `compute_load` commodity (in MW)
-and calculate the electricity and water the data center consumes to serve a compute
-load profile. An example that runs both model pairs with an hourly AI training workload
-is provided in `examples/38_data_center/`. This AI training workload is based on data from
-NLR's DIPLOEE tool [^garg2026].
+H2Integrate includes two data center performance models and one cost model, implemented in
+{mod}`h2integrate.converters.data_center`. Both performance models produce a `compute_load`
+commodity (in MW) and calculate the electricity and water the data center consumes to serve a
+compute load profile. An example that runs both performance models with an hourly AI training
+workload is provided in `examples/39_data_center/`. This AI training workload is based on data
+from NLR's DIPLOEE tool [^garg2026].
 
 | Model | Type | Description |
 | --- | --- | --- |
 | `DataCenterPerformanceModel` | Performance | Electricity demand from a compute electrical efficiency and a cooling load ratio |
-| `DataCenterCostModel` | Cost | CapEx, fixed OpEx, and variable OpEx per MWh of compute load |
 | `DataCenterPUEWUEPerformanceModel` | Performance | Electricity and water demand from Power Usage Effectiveness (PUE) and Water Usage Effectiveness (WUE) |
-| `DataCenterPUEWUECostModel` | Cost | CapEx and fixed OpEx |
+| `DataCenterCostModel` | Cost | CapEx, fixed OpEx, and variable OpEx per MWh of compute load, for either performance model |
 
 ## Inputs, outputs, and supply limits
 
@@ -28,7 +27,7 @@ either one reduces the compute load, and the consumption of both (`electricity_c
 `unmet_electricity_demand` and `unmet_water_demand`. Water is not required when the water
 intensity is zero.
 
-The cost models do not include electricity or water costs. Those come from the technologies
+The cost model does not include electricity or water costs. Those come from the technologies
 that supply them, for example a feedstock model for each:
 
 ```yaml
@@ -44,8 +43,6 @@ capacity factor on the first solver iteration, before any electricity has been d
 
 ## Simple Data Center Model
 
-### Performance
-
 `DataCenterPerformanceModel` calculates the total electricity demand as the compute load
 scaled by the compute electrical efficiency, plus a cooling load proportional to the
 electrical compute load:
@@ -58,17 +55,7 @@ where $\eta_{\text{compute}}$ is `compute_electrical_efficiency` (greater than 0
 and $r_{\text{cooling}}$ is `cooling_load_ratio`. Water demand is the compute load multiplied by
 `water_use_gal_per_mwh`.
 
-### Cost
-
-`DataCenterCostModel` calculates:
-
-- CapEx: `capex_per_mw` $\times$ `system_capacity_mw`
-- Fixed OpEx: `fixed_opex_per_mw_per_year` $\times$ `system_capacity_mw`
-- Variable OpEx: `variable_opex_per_mwh` $\times$ annual compute load served (MWh)
-
 ## PUE/WUE Data Center Model
-
-### Performance
 
 `DataCenterPUEWUEPerformanceModel` uses two industry-standard efficiency metrics to determine
 facility power and water use from a compute IT workload:
@@ -126,12 +113,15 @@ when `optimize_for: wue`) is selected automatically. Providing `size_sqft` restr
 automatic selection to configurations valid for that size category: large-scale
 (> 20,000 sqft), midsize (1,000 - 20,000 sqft), or small (< 1,000 sqft).
 
-### Cost
+## Cost Model
 
-`DataCenterPUEWUECostModel` calculates:
+`DataCenterCostModel` is used with either performance model and calculates:
 
 - CapEx: `capex_per_mw` $\times$ `system_capacity_mw`
 - Fixed OpEx: `fixed_opex_per_mw_per_year` $\times$ `system_capacity_mw`
+- Variable OpEx: `variable_opex_per_mwh` $\times$ annual compute load served (MWh)
+
+`variable_opex_per_mwh` is optional and defaults to 0.
 
 [^garg2026]: Garg, A., Long, N., Vercellino, R., & Van Geet, O. (2026). Integrating Data
 Centers at the Edge: Addressing Growth and Interconnection Challenges. https://www.aceee.org/wp-content/uploads/2026/08/integrating-data-centers-at-the-edge-addressing.pdf.

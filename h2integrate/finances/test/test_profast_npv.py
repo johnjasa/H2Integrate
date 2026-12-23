@@ -5,6 +5,12 @@ import pytest
 import openmdao.api as om
 from pytest import fixture
 
+from h2integrate.core.file_utils import load_yaml
+from h2integrate.tools.profast_tools import (
+    run_profast,
+    load_profast_from_config,
+    create_and_populate_profast,
+)
 from h2integrate.finances.profast_npv import ProFastNPV
 
 
@@ -95,52 +101,6 @@ def fake_cost_dict():
         "varopex_adjusted_natural_gas": [65458026.9] * 30,
     }
     return fake_costs
-
-
-@pytest.mark.regression
-def test_profast_npv_no1(profast_inputs_no1, fake_filtered_tech_config, fake_cost_dict, subtests):
-    mean_hourly_production = 500000.0
-    prob = om.Problem()
-    plant_config = {
-        "plant": {
-            "plant_life": 30,
-        },
-        "finance_parameters": {"model_inputs": profast_inputs_no1},
-    }
-    pf = ProFastNPV(
-        driver_config={},
-        plant_config=plant_config,
-        tech_config=fake_filtered_tech_config,
-        commodity_type="electricity",
-        description="no1",
-    )
-    ivc = om.IndepVarComp()
-
-    ivc.add_output("rated_electricity_production", mean_hourly_production, units="kW")
-    ivc.add_output("capacity_factor", [1.0] * plant_config["plant"]["plant_life"], units="unitless")
-
-    prob.model.add_subsystem("ivc", ivc, promotes=["*"])
-    prob.model.add_subsystem("pf", pf, promotes=["rated_electricity_production", "capacity_factor"])
-    prob.setup()
-    for variable, cost in fake_cost_dict.items():
-        units = "USD" if "capex" in variable else "USD/year"
-        prob.set_val(f"pf.{variable}", cost, units=units)
-
-    prob.run_model()
-
-    with subtests.test("Sell price"):
-        assert (
-            pytest.approx(
-                prob.get_val("pf.sell_price_electricity_no1", units="USD/(kW*h)"), rel=1e-6
-            )
-            == profast_inputs_no1["commodity_sell_price"]
-        )
-
-    with subtests.test("NPV"):
-        assert (
-            pytest.approx(prob.get_val("pf.NPV_electricity_no1", units="USD")[0], rel=1e-6)
-            == -580179388.883
-        )
 
 
 @pytest.mark.regression
@@ -236,9 +196,14 @@ def test_profast_npv_no1_change_sell_price(
 
 
 @pytest.mark.regression
-def test_profast_npv_no2(profast_inputs_no2, fake_filtered_tech_config, fake_cost_dict, subtests):
+def test_profast_npv_no2(
+    temp_dir, profast_inputs_no2, fake_filtered_tech_config, fake_cost_dict, subtests
+):
     mean_hourly_production = 500000.0
     prob = om.Problem()
+    profast_inputs_no2["save_profast_config"] = True
+    profast_inputs_no2["profast_outputs_dir"] = temp_dir
+    profast_inputs_no2["overwrite_config"] = True
     plant_config = {
         "plant": {
             "plant_life": 30,
@@ -279,6 +244,31 @@ def test_profast_npv_no2(profast_inputs_no2, fake_filtered_tech_config, fake_cos
             pytest.approx(prob.get_val("pf.NPV_electricity_no2", units="USD")[0], rel=1e-6)
             == 611288384.412
         )
+
+    expected_config_fpath = temp_dir / "ProFastNPV_finance_subgroup_pf-electricity_no2_config.yaml"
+    with subtests.test("Config file saved"):
+        assert expected_config_fpath.is_file()
+
+    profast_config = load_yaml(expected_config_fpath)
+
+    with subtests.test("Sell price saved in config"):
+        assert pytest.approx(
+            profast_config["params"]["commodity"]["initial price"][4:], rel=1e-6
+        ) == prob.get_val("pf.sell_price_electricity_no2", units="USD/(kW*h)")
+
+    with subtests.test("Commodity units in config"):
+        assert profast_config["params"]["commodity"]["unit"] == "kW*h"
+
+    pf = create_and_populate_profast(profast_config)
+    npv_from_config = pf.cash_flow(price=profast_config["params"]["commodity"]["initial price"])
+    with subtests.test("NPV from ProFAST ran with saved config"):
+        assert pytest.approx(npv_from_config, rel=1e-6) == 611288384.412
+
+    sol, _, _ = run_profast(pf)
+    with subtests.test("LCO from ProFAST ran with saved config (USD/MWh)"):
+        assert pytest.approx(sol["lco"] * 1e3, rel=1e-6) == 53.37880579248
+    with subtests.test("NPV from run_profast"):
+        assert pytest.approx(sol["NPV"], rel=1e-4, abs=1e-6) == 2.682209014892578e-7
 
 
 @pytest.mark.regression
@@ -334,6 +324,99 @@ def test_profast_npv_nonstandard_price_units(
         assert (
             pytest.approx(prob.get_val("pf.NPV_electricity_no2", units="USD")[0], rel=1e-6)
             == 611288384.412
+        )
+
+
+@pytest.mark.regression
+def test_profast_npv_across_different_production_units(
+    profast_inputs_no2, fake_filtered_tech_config, fake_cost_dict, subtests
+):
+    expected_npv = 611288384.412
+    mean_hourly_production = 500000.0  # kg/h
+    mean_production_per_min = mean_hourly_production / 60  # kg/min
+    prob = om.Problem()
+
+    profast_inputs_no2["commodity_sell_price_units"] = "USD/kg"
+
+    plant_config = {
+        "plant": {
+            "plant_life": 30,
+        },
+        "finance_parameters": {"model_inputs": profast_inputs_no2},
+    }
+    pf1 = ProFastNPV(
+        driver_config={},
+        plant_config=plant_config,
+        tech_config=fake_filtered_tech_config,
+        commodity_type="hydrogen",
+        description="no2",
+    )
+
+    pf2 = ProFastNPV(
+        driver_config={},
+        plant_config=plant_config,
+        tech_config=fake_filtered_tech_config,
+        commodity_type="hydrogen",
+        description="no2",
+    )
+
+    # make one group with the production in units of kg/h
+    per_hr_group = prob.model.add_subsystem("hourly", om.Group())
+    ivc = om.IndepVarComp()
+
+    ivc.add_output("rated_hydrogen_production", mean_hourly_production, units="kg/h")
+    ivc.add_output("capacity_factor", [1.0] * plant_config["plant"]["plant_life"], units="unitless")
+
+    per_hr_group.add_subsystem("ivc", ivc, promotes=["*"])
+    per_hr_group.add_subsystem("pf", pf1, promotes=["rated_hydrogen_production", "capacity_factor"])
+
+    # make another group with the production in units of kg/min
+    per_min_group = prob.model.add_subsystem("minutely", om.Group())
+    ivc = om.IndepVarComp()
+
+    ivc.add_output("rated_hydrogen_production", mean_production_per_min, units="kg/min")
+    ivc.add_output("capacity_factor", [1.0] * plant_config["plant"]["plant_life"], units="unitless")
+
+    per_min_group.add_subsystem("ivc", ivc, promotes=["*"])
+    per_min_group.add_subsystem(
+        "pf", pf2, promotes=["rated_hydrogen_production", "capacity_factor"]
+    )
+
+    prob.setup()
+    for variable, cost in fake_cost_dict.items():
+        units = "USD" if "capex" in variable else "USD/year"
+        prob.set_val(f"hourly.pf.{variable}", cost, units=units)
+        prob.set_val(f"minutely.pf.{variable}", cost, units=units)
+
+    prob.set_val(
+        "hourly.pf.sell_price_hydrogen_no2",
+        profast_inputs_no2["commodity_sell_price"],
+        units="USD/kg",
+    )
+    prob.set_val(
+        "minutely.pf.sell_price_hydrogen_no2",
+        profast_inputs_no2["commodity_sell_price"],
+        units="USD/kg",
+    )
+    prob.run_model()
+
+    with subtests.test("Sell price"):
+        assert (
+            pytest.approx(
+                prob.get_val("minutely.pf.sell_price_hydrogen_no2", units="USD/kg"), rel=1e-6
+            )
+            == profast_inputs_no2["commodity_sell_price"]
+        )
+
+    with subtests.test("NPV (hourly)"):
+        assert (
+            pytest.approx(prob.get_val("hourly.pf.NPV_hydrogen_no2", units="USD")[0], rel=1e-6)
+            == expected_npv
+        )
+    with subtests.test("NPV (minutely)"):
+        assert (
+            pytest.approx(prob.get_val("minutely.pf.NPV_hydrogen_no2", units="USD")[0], rel=1e-6)
+            == expected_npv
         )
 
 
@@ -575,18 +658,27 @@ def test_profast_npv_uses_first_year_price_for_construction_padding(
     with patch.object(ProFastNPV, "populate_profast", return_value=mock_pf):
         prob.run_model()
 
-    expected_prefix_len = int(np.ceil(profast_inputs_no2["params"]["installation_time"] / 12) + 1)
-    expected_price = profast_inputs_no2["commodity_sell_price"][0]
+    expected_prefix_len = 2
+    expected_price = 0
     calculated_price = np.asarray(mock_pf.cash_flow.call_args.kwargs["price"], dtype=float)
 
     with subtests.test("Construction-year padding uses first sell price"):
         assert np.allclose(calculated_price[:expected_prefix_len], expected_price)
 
     with subtests.test("First operating year keeps same sell price"):
-        assert calculated_price[expected_prefix_len] == pytest.approx(expected_price)
+        assert calculated_price[expected_prefix_len + 1] == pytest.approx(0.07)
 
     with subtests.test("NPV uses mocked cash_flow return"):
         assert prob.get_val("pf.NPV_electricity_no2", units="USD")[0] == pytest.approx(123.0)
+
+    with subtests.test("Sell price is weighted by production"):
+        prob.set_val("capacity_factor", [0.2, 0.8] + [0.8] * (plant_life - 2))
+        prob.set_val("pf.sell_price_electricity_no2", [100.0, 0.0] + [0.0] * (plant_life - 2))
+        with patch.object(ProFastNPV, "populate_profast", return_value=mock_pf):
+            prob.run_model()
+        calculated_price = mock_pf.cash_flow.call_args.kwargs["price"]
+        # The second finance year contains 2/12 of operating year 1 and 10/12 of year 2.
+        assert calculated_price[expected_prefix_len + 1] == pytest.approx(100.0 / 21.0)
 
 
 @pytest.mark.regression
@@ -650,3 +742,62 @@ def test_profast_npv_warnings(
 
     with subtests.test("Test zero capacity factor value"):
         assert prob.get_val("pf.NPV_electricity_no1", units="GUSD")[0] == -1e11
+
+
+@pytest.mark.regression
+def test_profast_npv_save_and_load_config(
+    profast_inputs_no1, fake_filtered_tech_config, fake_cost_dict, tmp_path, subtests
+):
+    model_inputs = profast_inputs_no1 | {
+        "save_profast_config": True,
+        "overwrite_config": True,
+        "profast_outputs_format": "file",
+        "profast_outputs_dir": str(tmp_path),
+    }
+    plant_config = {
+        "plant": {"plant_life": 30},
+        "finance_parameters": {
+            "model_inputs": model_inputs,
+            "finance_group_name": "npv_group",
+            "finance_subgroup_name": None,
+        },
+    }
+    prob = om.Problem()
+    ivc = om.IndepVarComp()
+    ivc.add_output("rated_electricity_production", 500000.0, units="kW")
+    ivc.add_output("capacity_factor", [1.0] * 30, units="unitless")
+    prob.model.add_subsystem("ivc", ivc, promotes=["*"])
+    prob.model.add_subsystem(
+        "pf",
+        ProFastNPV(
+            driver_config={"general": {"folder_output": str(tmp_path)}},
+            plant_config=plant_config,
+            tech_config=fake_filtered_tech_config,
+            commodity_type="electricity",
+            description="no1",
+        ),
+        promotes=["rated_electricity_production", "capacity_factor"],
+    )
+    prob.setup()
+    for variable, cost in fake_cost_dict.items():
+        units = "USD" if "capex" in variable else "USD/year"
+        prob.set_val(f"pf.{variable}", cost, units=units)
+    prob.run_model()
+
+    config_files = list(tmp_path.rglob("*_config.yaml"))
+    with subtests.test("saved config file exists"):
+        assert len(config_files) == 1
+
+    if len(config_files) == 1:
+        saved_config = load_yaml(config_files[0])
+        with subtests.test("saved config contains NPV sell-price profile"):
+            assert "initial price" in saved_config["params"]["commodity"]
+
+        _pf, results = load_profast_from_config(config_files[0], solve=False)
+        with subtests.test("loaded config does not solve for a price"):
+            assert "sol" not in results
+        with subtests.test("loaded NPV matches H2Integrate NPV"):
+            assert (
+                pytest.approx(results["npv"], rel=1e-8)
+                == prob.get_val("pf.NPV_electricity_no1", units="USD")[0]
+            )

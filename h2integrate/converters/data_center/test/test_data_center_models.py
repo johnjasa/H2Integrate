@@ -5,7 +5,6 @@ from pytest import fixture
 
 from h2integrate.converters.data_center import (
     DataCenterCostModel,
-    DataCenterPUEWUECostModel,
     DataCenterPerformanceModel,
     DataCenterPUEWUEPerformanceModel,
 )
@@ -114,8 +113,16 @@ def test_data_center_performance(plant_config, data_center_performance_params, s
 
 
 @pytest.mark.unit
-def test_data_center_cost(plant_config, data_center_cost_params, subtests):
+@pytest.mark.parametrize(
+    "variable_opex,expected_varopex",
+    [(50, 3.504e7), (None, 0.0)],  # None omits variable_opex_per_mwh to use the default
+)
+def test_data_center_cost(
+    plant_config, data_center_cost_params, variable_opex, expected_varopex, subtests
+):
     """Test Data Center cost model CapEx and OpEx calculations."""
+    if variable_opex is None:
+        del data_center_cost_params["variable_opex_per_mwh"]
     tech_config_dict = {"model_inputs": {"cost_parameters": data_center_cost_params}}
 
     prob = om.Problem()
@@ -140,7 +147,9 @@ def test_data_center_cost(plant_config, data_center_cost_params, subtests):
 
     with subtests.test("Data Center variable OpEx"):
         # 50 $/MWh * 700,800 MWh/yr
-        assert prob.get_val("VarOpEx", units="USD/year") == pytest.approx(np.full(30, 3.504e7))
+        assert prob.get_val("VarOpEx", units="USD/year") == pytest.approx(
+            np.full(30, expected_varopex)
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -167,17 +176,6 @@ def _pue_wue_perf_config(**overrides):
     }
     params.update(overrides)
     return {"model_inputs": {"performance_parameters": params}}
-
-
-def _pue_wue_cost_config(**overrides):
-    params = {
-        "cost_year": 2022,
-        "system_capacity_mw": 1.0,
-        "capex_per_mw": 10_000_000.0,
-        "fixed_opex_per_mw_per_year": 100_000.0,
-    }
-    params.update(overrides)
-    return {"model_inputs": {"cost_parameters": params}}
 
 
 def _build_pue_wue_perf(plant_config, tech_config):
@@ -379,22 +377,3 @@ class TestDataCenterPUEWUEPerformance:
         assert prob.get_val("water_consumed", units="galUS/h") == pytest.approx(
             np.full(24, water_demand)
         )
-
-
-@pytest.mark.unit
-class TestDataCenterPUEWUECost:
-    def test_capex_and_opex(self):
-        prob = om.Problem()
-        prob.model.add_subsystem(
-            "dc_cost",
-            DataCenterPUEWUECostModel(
-                plant_config=_pue_wue_plant_config(), tech_config=_pue_wue_cost_config()
-            ),
-            promotes=["*"],
-        )
-        prob.setup()
-        prob.run_model()
-
-        # capex = 10e6 $/MW * 1 MW; fixed_om = 100e3 $/MW/year * 1 MW
-        assert prob.get_val("CapEx", units="USD")[0] == pytest.approx(10_000_000.0)
-        assert prob.get_val("OpEx", units="USD/year")[0] == pytest.approx(100_000.0)

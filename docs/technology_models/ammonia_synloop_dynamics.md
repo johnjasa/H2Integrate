@@ -31,29 +31,15 @@ test suite, plotting the production response for an off-on cycle.
 
 ## Configuration parameters
 
-The following keys can be added to the `performance_parameters` block of an ammonia tech
-config to impact dynamic behavior:
+Dynamic constraints are configured in the `performance_parameters` block using the synloop
+performance configuration below. By default, no dynamic constraints are imposed. The
+[worked example](#synloop-dynamics-worked-example) illustrates how the settings affect production.
 
-
-```{note}
-If none of these parameters are specified in the configuration for the ammonia technology, the default behavior is to include no dynamic constraints:
-- `turndown_ratio` defaults to 0.0
-- `ramp_up_rate_fraction` and `ramp_down_rate_fraction` both default to 1.0
-- `include_cold_start` and `include_warm_start` both default to False and the corresponding start-up delay parameters default to None.
+```{eval-rst}
+.. autoclass:: h2integrate.converters.ammonia.ammonia_synloop_performance.AmmoniaSynLoopPerformanceConfig
+   :no-members:
+   :no-index:
 ```
-
-
-| Parameter | Units | Description |
-| --- | --- | --- |
-| `turndown_ratio` | fraction in [0, 1] | Minimum production while the plant is "on", as a fraction of rated capacity. Below this value the plant is "off". |
-| `ramp_up_rate_fraction` | fraction in [0, 1] | Maximum hourly ramp-up rate, as a fraction of rated capacity per hour. |
-| `ramp_down_rate_fraction` | fraction in [0, 1] | Maximum hourly ramp-down rate, as a fraction of rated capacity per hour. |
-| `include_cold_start` | bool | Enable cold-start delay losses. |
-| `off_hours_cold_start` | hours | Minimum continuous off-time that triggers a cold-start delay. |
-| `cold_start_delay_hours` | hours | Duration of zero production immediately after a cold start. |
-| `include_warm_start` | bool | Enable warm-start delay losses. |
-| `off_hours_warm_start` | hours | Minimum continuous off-time that triggers a warm-start delay. |
-| `warm_start_delay_hours` | hours | Duration of zero (or partial) production after a warm start. |
 
 ### Order of Operations
 1. Apply the turndown floor
@@ -68,11 +54,13 @@ delays. The cold and warm multipliers are derived from the same post-ramping
 reference profile, so the pass order does not change the result.
 
 ```{note}
-Feedstocks are consumed from the post-dynamic NH3 output profile. Zero-production
-startup-delay hours consume nothing, while partial warm-start hours consume in
-proportion to the partial NH3 output.
+Feedstocks are consumed in proportion to the final post-dynamic NH3 output profile.
+Zero-production startup-delay hours consume nothing, partial warm-start hours consume
+in proportion to the partial NH3 output, and positive ramp-down output below the
+turndown floor still consumes feedstock.
 ```
 
+(synloop-dynamics-worked-example)=
 ## Worked example
 
 The following snippet builds a small `AmmoniaSynLoopPerformanceModel` with one
@@ -228,7 +216,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-The baseline (gray) curve follows the electricity-limited ammonia output directly, without any dynamic operating constraints. For all dynamic cases, the minimum operating point (defined by the 20% turndown) and the maximum operating point (defined as the rated capacity) are shown with red dashed lines. First, the turndown limit is applied. Any production below the minumum threshold of 10 kg/h (or 20% of rated capacity) is set to zero. This is seen at at hours 14-15, where the ammonia output with applied dynamics goes to zero because the operating point (5 kg/h) is below the turndown threshold (minimum operating point). Each panel overlays one dynamic constraint:
+The baseline (gray) curve follows the electricity-limited ammonia output directly, without any dynamic operating constraints. For all dynamic cases, the minimum operating point (defined by the 20% turndown) and the maximum operating point (defined as the rated capacity) are shown with red dashed lines. First, the turndown limit is applied. Any production below the minimum threshold of 10 kg/h (or 20% of rated capacity) is set to zero. This is seen at at hours 14-15, where the ammonia output with applied dynamics goes to zero because the operating point (5 kg/h) is below the turndown threshold (minimum operating point). Each panel overlays one dynamic constraint:
 
 - Ramping caps the per-hour change in production, so step changes in ammonia output
   are spread out over multiple hours. The ramp-up and ramp-down limits are 20 kg/h. The ramping is applied such that the difference in ammonia production between two consecutive hours never exceeds 20 kg/h.

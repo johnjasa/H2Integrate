@@ -22,34 +22,12 @@ MODEL_KEYS = {"model", "resource_model", "finance_model", "control_strategy"}
 MODEL_FENCE_RE = re.compile(r"(?ms)^```(?:yaml|yml)\s*\n(.*?)^```")
 REPOSITORY_PATH_RE = re.compile(r"\b(?:examples|h2integrate|library)/[A-Za-z0-9_./*{}-]+")
 URL_RE = re.compile(r"https?://\S+")
+AUTOCLASS_RE = re.compile(r"(?m)^[ \t]*\.\. autoclass::[ \t]+(\S+)[ \t]*\n((?:[ \t]+:[^\n]*\n)*)")
+CONFIGURATION_CLASS_NAMES = {"FlorisTurbineDefaults", "PySAMPowerCurveCalculationInputs"}
 
-# Keep these lists current as model pages and example references are added.
-UNDOCUMENTED_MODELS = {
-    "PyomoDispatchGenericConverterMinOperatingCosts",
-    "PyomoRuleStorageMinOperatingCosts",
-    "SimpleCycleTurbinePerformanceModel",
-    "GenericConverterCostModel",
-    "IronTransportPerformanceComponent",
-    "IronTransportCostComponent",
-    "CO2HMethanolPlantPerformanceModel",
-    "CO2HMethanolPlantCostModel",
-    "CO2HMethanolPlantFinanceModel",
-    "SMRMethanolPlantPerformanceModel",
-    "SMRMethanolPlantFinanceModel",
-    "SteelPerformanceModel",
-    "SimpleASUPerformanceModel",
-    "ReverseOsmosisPerformanceModel",
-    "RiverResource",
-    "TidalResource",
-    "GasStreamCombinerPerformanceModel",
-    "LinearMassTransportCostModel",
-    "StorageAutoSizingModel",
-    "SimpleGasProducerPerformance",
-    "SimpleGasProducerCost",
-    "SimpleGasConsumerPerformance",
-    "SimpleGasConsumerCost",
-}
-UNREFERENCED_EXAMPLES = {"04_geo_h2", "31_tidal", "36_nuclear_reactor_htse"}
+# Keep this allowlist current as model documentation is added.
+UNDOCUMENTED_MODELS = {"SummaryStatisticsPerformanceModel"}
+UNREFERENCED_EXAMPLES = set()
 CUSTOM_MODEL_NAMES = {"CustomRiverResource", "SimpleLCOFinance"}
 KNOWN_MISSING_PATHS = set()
 
@@ -120,6 +98,25 @@ def test_yaml_model_references_are_registered():
     assert not unknown, "Unregistered model names in YAML fences:\n" + "\n".join(unknown)
 
 
+def test_registered_model_names_appear_in_documentation():
+    """Keep the model documentation allowlist aligned with the registered models."""
+    documentation = "\n".join(_page_text(page) for page in _markdown_pages())
+    undocumented = {
+        name
+        for name in supported_models
+        if not re.search(
+            rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
+            documentation,
+        )
+    }
+
+    assert undocumented == UNDOCUMENTED_MODELS, (
+        "Document new registered models or update the undocumented-model allowlist: "
+        f"unexpected={sorted(undocumented - UNDOCUMENTED_MODELS)}, "
+        f"documented={sorted(UNDOCUMENTED_MODELS - undocumented)}"
+    )
+
+
 def test_repository_paths_in_docs_exist():
     """Catch stale repository paths that would send readers to missing files.
 
@@ -146,6 +143,28 @@ def test_repository_paths_in_docs_exist():
         "Update the docs or repository-path allowlist: "
         f"unexpected={sorted(set(missing) - KNOWN_MISSING_PATHS)}, "
         f"resolved={sorted(KNOWN_MISSING_PATHS - set(missing))}"
+    )
+
+
+def test_configuration_autoclass_embeds_override_member_defaults():
+    """Keep guide embeds from duplicating attrs fields through autodoc defaults."""
+    embeds = []
+    invalid = []
+    for page in _markdown_pages():
+        for match in AUTOCLASS_RE.finditer(_page_text(page)):
+            name, options = match.groups()
+            if not (
+                name.endswith("Config") or name.rsplit(".", 1)[-1] in CONFIGURATION_CLASS_NAMES
+            ):
+                continue
+            embeds.append(name)
+            option_names = {line.strip().split(":", 2)[1] for line in options.splitlines()}
+            if not {"no-index", "no-members"} <= option_names or "members" in option_names:
+                invalid.append(f"{page.relative_to(REPO_ROOT)}: {name}")
+
+    assert embeds, "No configuration autoclass embeds were found."
+    assert not invalid, "Configuration embeds need :no-index: and :no-members::\n" + "\n".join(
+        invalid
     )
 
 

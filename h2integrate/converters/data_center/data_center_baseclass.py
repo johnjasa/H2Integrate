@@ -2,11 +2,7 @@ import numpy as np
 from attrs import field, define, validators
 
 from h2integrate.core.utilities import BaseConfig
-from h2integrate.core.model_baseclass import (
-    CostModelBaseClass,
-    CostModelBaseConfig,
-    PerformanceModelBaseClass,
-)
+from h2integrate.core.model_baseclass import PerformanceModelBaseClass
 
 
 @define(kw_only=True)
@@ -131,60 +127,3 @@ class DataCenterPerformanceBaseClass(PerformanceModelBaseClass):
         )
         outputs[f"rated_{self.commodity}_production"] = system_capacity
         outputs["capacity_factor"] = total_produced / max_production if max_production > 0 else 0
-
-
-@define(kw_only=True)
-class DataCenterCostBaseConfig(CostModelBaseConfig):
-    """Configuration shared by the data center cost models.
-
-    Attributes:
-        system_capacity_mw (float): Maximum compute (IT) capacity of the data center in MW.
-        capex_per_mw (float | int): Capital cost per MW of IT equipment capacity in USD/MW.
-        fixed_opex_per_mw_per_year (float | int): Fixed annual O&M per MW of IT equipment
-            capacity in USD/(MW*year).
-    """
-
-    system_capacity_mw: float = field(validator=validators.gt(0))
-    capex_per_mw: float | int = field(validator=validators.ge(0))
-    fixed_opex_per_mw_per_year: float | int = field(validator=validators.ge(0))
-
-
-class DataCenterCostBaseClass(CostModelBaseClass):
-    """Base class for the data center cost models.
-
-    Calculates CapEx and fixed OpEx from the IT equipment capacity. Electricity and water costs
-    are not included here; they come from the technologies that supply them (e.g., a grid or
-    feedstock model). Subclasses set ``self.config`` before calling ``super().setup()``.
-    """
-
-    _time_step_bounds = (
-        3600,
-        3600,
-    )  # (min, max) time step lengths (in seconds) compatible with this model
-
-    def setup(self):
-        super().setup()
-
-        self.add_input(
-            "system_capacity",
-            val=self.config.system_capacity_mw,
-            units="MW",
-            desc="IT equipment rated capacity",
-        )
-        self.add_input(
-            "capex",
-            val=self.config.capex_per_mw,
-            units="USD/MW",
-            desc="Capital cost of IT equipment capacity",
-        )
-        self.add_input(
-            "fixed_opex",
-            val=self.config.fixed_opex_per_mw_per_year,
-            units="USD/(MW*year)",
-            desc="Fixed annual O&M of IT equipment capacity",
-        )
-
-    def compute(self, inputs, outputs, discrete_inputs=None, discrete_outputs=None):
-        """Compute the capital and fixed operating costs of the data center."""
-        outputs["CapEx"] = inputs["capex"] * inputs["system_capacity"]
-        outputs["OpEx"] = inputs["fixed_opex"] * inputs["system_capacity"]

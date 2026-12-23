@@ -1,15 +1,9 @@
 from pathlib import Path
 
-from h2integrate import (
-    EXAMPLE_DIR,
-    H2IntegrateModel,
-    load_tech_yaml,
-    load_plant_yaml,
-    load_driver_yaml,
-)
+from h2integrate import H2IntegrateModel, load_tech_yaml, load_plant_yaml, load_driver_yaml
 
 
-this_dir = EXAMPLE_DIR / "13_dispatch_for_electrolyzer"
+this_dir = Path(__file__).parent
 tech_config = load_tech_yaml(this_dir / "tech_config.yaml")
 plant_config = load_plant_yaml(this_dir / "plant_config.yaml")
 driver_config = load_driver_yaml(this_dir / "driver_config.yaml")
@@ -29,10 +23,8 @@ input_config = {
 h2i = H2IntegrateModel(input_config)
 
 h2i.setup()
-
 electrolyzer_capacity_MW = 60
 h2i.prob.set_val("battery.electricity_set_point", 0.1 * electrolyzer_capacity_MW, units="MW")
-h2i.prob.set_val("elec_load_demand.electricity_demand", electrolyzer_capacity_MW, units="MW")
 
 h2i.run()
 

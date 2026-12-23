@@ -44,3 +44,90 @@ def check_model_control_classifier(model_name, model_object, system_level_contro
     """
     if system_level_control_enabled and not hasattr(model_object, "_control_classifier"):
         raise ValueError(f"Model {model_name} is missing a control classifier")
+
+
+def check_time_marching_config(
+    n_timesteps, n_timesteps_window, system_level_control_enabled, has_cycles
+):
+    """Check that the time-marching simulation options are valid and supported.
+
+    Args:
+        n_timesteps (int): Number of timesteps in the simulation.
+        n_timesteps_window (int): Number of timesteps simulated per window.
+        system_level_control_enabled (bool): Whether system-level control is enabled.
+        has_cycles (bool): Whether the technology graph contains cycles.
+
+    Returns:
+        bool: True if the plant is to be simulated window by window, False if all timesteps are
+            simulated at once.
+
+    Raises:
+        ValueError: If ``n_timesteps_window`` is not positive, is greater than ``n_timesteps``,
+            or does not evenly divide ``n_timesteps``.
+        NotImplementedError: If time-marching is combined with system-level control or a
+            technology graph with cycles.
+    """
+    if n_timesteps_window < 1:
+        raise ValueError(f"n_timesteps_window ({n_timesteps_window}) must be positive.")
+
+    if n_timesteps_window > n_timesteps:
+        raise ValueError(
+            f"n_timesteps_window ({n_timesteps_window}) "
+            f"cannot be greater than n_timesteps ({n_timesteps})."
+        )
+
+    if n_timesteps_window == n_timesteps:
+        return False
+
+    if n_timesteps % n_timesteps_window != 0:
+        raise ValueError(
+            f"n_timesteps ({n_timesteps}) "
+            f"must be divisible by n_timesteps_window ({n_timesteps_window})."
+        )
+
+    return True
+
+
+def check_model_is_steppable(control_strategies, performance_models, system_level_controller=None):
+    """Require all performance models and controllers to opt in to time marching.
+
+    Args:
+        control_strategies (list): Technology-level control strategies.
+        performance_models (list): Technology performance models.
+        system_level_controller (om.ExplicitComponent | None): Plant-level controller, if any.
+
+    Returns:
+        None: Returns if all models are steppable.
+
+    Raises:
+        AttributeError: If any model or controller is not flagged as steppable.
+    """
+
+    error_msg_list = []
+
+    non_steppable_control_strategies = [
+        cs.__str__() for cs in control_strategies if not getattr(cs, "_is_steppable", False)
+    ]
+    if non_steppable_control_strategies:
+        control_msg = f"Control strategy(ies): {sorted(non_steppable_control_strategies)}"
+        error_msg_list.append(control_msg)
+
+    non_steppable_performance_models = [
+        pm.__str__() for pm in performance_models if not getattr(pm, "_is_steppable", False)
+    ]
+    if non_steppable_performance_models:
+        performance_msg = f"Performance model(s): {sorted(non_steppable_performance_models)}"
+        error_msg_list.append(performance_msg)
+
+    if system_level_controller is not None and not getattr(
+        system_level_controller, "_is_steppable", False
+    ):
+        error_msg_list.append(f"System level controller: {system_level_controller}")
+
+    if error_msg_list:
+        error_msg = (
+            "Attempting to run a steppable simulation with unsupported models:\n\t"
+            + "\n\t".join(error_msg_list)
+            + "\n\tare not flagged as capable of steppable simulation."
+        )
+        raise AttributeError(error_msg)

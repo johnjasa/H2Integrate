@@ -19,6 +19,8 @@ class PassthroughController(om.ExplicitComponent):
 
     _time_step_bounds = (1, float("inf"))
 
+    _is_steppable = True
+
     def initialize(self):
         self.options.declare("commodity", types=str)
         self.options.declare("n_timesteps", types=int)
@@ -48,7 +50,6 @@ class PassthroughController(om.ExplicitComponent):
         # solver relative-residual check and cause premature false convergence
         # in cyclic system-level control configurations.
         default_val = 1.0e9
-
         if commodity_rate_units is not None:
             self.add_input(
                 f"{commodity}_set_point",
